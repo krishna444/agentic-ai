@@ -1,35 +1,24 @@
 import html
 import time
+from pathlib import Path
 
 import streamlit as st
 from langchain_groq import ChatGroq
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 from langchain_community.chat_message_histories import ChatMessageHistory
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables.history import RunnableWithMessageHistory
 from config import settings
 
 st.set_page_config(page_title="Welcome to AI Chat", page_icon="🤖")
 st.set_option("client.toolbarMode", "viewer")
 
+_css_path = Path(__file__).parent / "style.css"
 st.markdown(
-    """
+    f"""
     <style>
-        [data-testid="stChatMessage"] {
-            padding-top: 0.25rem;
-            padding-bottom: 0.25rem;
-            margin-bottom: 0rem;
-        }
-        [data-testid="stChatMessageContent"] p {
-            margin-bottom: 0.25rem;
-        }
-        [data-testid="stChatMessage"] > div:first-child,
-        [data-testid="stChatMessageAvatarContainer"],
-        [data-testid="stAvatar"],
-        [data-testid="stChatMessage"] [data-testid="stAvatar"],
-        [data-testid="stChatMessage"] img[data-testid="stEmojiIcon"] {
-            display: none;
-        }
+        {_css_path.read_text()}
     </style>
     """,
     unsafe_allow_html=True,
@@ -85,7 +74,7 @@ with st.sidebar:
 
 PROVIDERS = {
     "OCI": {
-        "models": [settings.OCI_MODEL_QWEN,settings.OCI_MODEL_GEMMA],
+        "models": [settings.OCI_MODEL_QWEN, settings.OCI_MODEL_GEMMA],
         "api_key": settings.OCI_LLM_API_KEY,
         "base_url": settings.OCI_LLM_BASE_URL,
         "disable_thinking": True,
@@ -156,25 +145,21 @@ selected_model = st.sidebar.selectbox(
     key=f"model_{session_num}_{selected_provider}",
 )
 # ---- LLM cache (per provider+model) ----
-if "llm_cache" not in st.session_state:
-    st.session_state.llm_cache = {}
+llm_cache = st.session_state.setdefault("llm_cache", {})
 
 llm_cache_key = f"{selected_provider}::{selected_model}"
-if llm_cache_key not in st.session_state.llm_cache:
-    st.session_state.llm_cache[llm_cache_key] = build_llm(selected_provider, selected_model)
-base_llm = st.session_state.llm_cache[llm_cache_key]
+if llm_cache_key not in llm_cache:
+    llm_cache[llm_cache_key] = build_llm(selected_provider, selected_model)
+base_llm = llm_cache[llm_cache_key]
 
 st.sidebar.info(f"Model# **{selected_model}**")
 
 # ---- Memory Store ----
-if "store" not in st.session_state:
-    st.session_state.store = {}
+store = st.session_state.setdefault("store", {})
 
 
 def get_session_history(session_id: str):
-    if session_id not in st.session_state.store:
-        st.session_state.store[session_id] = ChatMessageHistory()
-    return st.session_state.store[session_id]
+    return store.setdefault(session_id, ChatMessageHistory())
 
 
 def _flatten_content(content):
@@ -189,8 +174,6 @@ def _flatten_content(content):
 
 
 def _normalize_messages(messages):
-    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-
     normalized = [SystemMessage(content=settings.SYSTEM)]
     normalized += [
         HumanMessage(content=_flatten_content(m.content))
@@ -215,13 +198,24 @@ def _render_user_message(text: str):
     safe = html.escape(text)
     st.markdown(
         f'''
-        <div style="display:flex;justify-content:flex-end;margin:0.25nrem 0;">
-            <div style="background:#D6FCFC;color:#1a1a1a;padding:0.55rem 0.95rem;
+        <div style="display:flex;justify-content:flex-end;margin:0.25rem 0;">
+            <div style="background:#D6FCFC;color:#1a1a1a;padding:0.55rem 0.95rem;font-size:1.10rem;
                         border-radius:1rem;max-width:75%;white-space:pre-wrap;">{safe}</div>
         </div>
         ''',
         unsafe_allow_html=True,
     )
+
+
+def _chunk_text(chunk) -> str:
+    content = chunk.content
+    if isinstance(content, list) and content:
+        return "".join(
+            block["text"]
+            for block in content
+            if isinstance(block, dict) and "text" in block
+        )
+    return content if isinstance(content, str) else ""
 
 
 def _render_stats_line(stats: dict):
@@ -268,16 +262,7 @@ if prompt := st.chat_input("What is on your mind?"):
                     out_tokens = usage["output_tokens"]
                 if usage and usage.get("input_tokens"):
                     in_tokens = usage["input_tokens"]
-                if isinstance(chunk.content, list) and chunk.content:
-                    text = "".join(
-                        block["text"]
-                        for block in chunk.content
-                        if isinstance(block, dict) and "text" in block
-                    )
-                elif isinstance(chunk.content, str):
-                    text = chunk.content
-                else:
-                    text = ""
+                text = _chunk_text(chunk)
                 if not text:
                     continue
                 full_text += text

@@ -1,0 +1,48 @@
+/* Chat messages */
+[data-testid="stChatMessage"] {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+    margin-bottom: 0rem;
+}
+
+[data-testid="stChatMessageContent"],
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"],
+[data-testid="stChatMessage"] p {
+    font-size: 1.10rem;
+}
+
+[data-testid="stChatMessageContent"] p {
+    margin-bottom: 0.25rem;
+}
+
+/* Chat input */
+[data-testid="stChatInput"] textarea,
+[data-testid="stChatInput"] ::placeholder {
+    font-size: 1.10rem;
+}
+
+/* Login form: labels, inputs, submit button */
+[data-testid="stWidgetLabel"] p,
+[data-testid="stTextInput"] input,
+[data-testid="stFormSubmitButton"] button,
+[data-testid="stFormSubmitButton"] button p,
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stSidebar"] button p,
+[data-testid="stSidebar"] [data-baseweb="select"] > div,
+input[role="combobox"],
+[role="listbox"],
+[role="listbox"] *,
+[role="option"],
+[data-baseweb="popover"],
+[data-baseweb="popover"] * {
+    font-size: 1.10rem !important;
+}
+
+/* Hide chat avatars */
+[data-testid="stChatMessage"] > div:first-child,
+[data-testid="stChatMessageAvatarContainer"],
+[data-testid="stAvatar"],
+[data-testid="stChatMessage"] [data-testid="stAvatar"],
+[data-testid="stChatMessage"] img[data-testid="stEmojiIcon"] {
+    display: none;
+}
