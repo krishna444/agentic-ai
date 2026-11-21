@@ -9,6 +9,7 @@ from langchain_community.chat_message_histories import ChatMessageHistory
 from langchain_core.runnables.history import RunnableWithMessageHistory
 from config import settings
 
+st.set_page_config(page_title="Welcome to AI Chat", page_icon="🤖")
 st.set_option("client.toolbarMode", "viewer")
 
 st.markdown(
@@ -21,6 +22,13 @@ st.markdown(
         }
         [data-testid="stChatMessageContent"] p {
             margin-bottom: 0.25rem;
+        }
+        [data-testid="stChatMessage"] > div:first-child,
+        [data-testid="stChatMessageAvatarContainer"],
+        [data-testid="stAvatar"],
+        [data-testid="stChatMessage"] [data-testid="stAvatar"],
+        [data-testid="stChatMessage"] img[data-testid="stEmojiIcon"] {
+            display: none;
         }
     </style>
     """,
@@ -206,7 +214,12 @@ config = {"configurable": {"session_id": THREAD_ID}}
 def _render_user_message(text: str):
     safe = html.escape(text)
     st.markdown(
-        f'<span style="color:#0B62A4;font-weight:600;">{safe}</span>',
+        f'''
+        <div style="display:flex;justify-content:flex-end;margin:0.25nrem 0;">
+            <div style="background:#D6FCFC;color:#1a1a1a;padding:0.55rem 0.95rem;
+                        border-radius:1rem;max-width:75%;white-space:pre-wrap;">{safe}</div>
+        </div>
+        ''',
         unsafe_allow_html=True,
     )
 
@@ -229,17 +242,16 @@ current_history = get_session_history(THREAD_ID)
 msg_stats = st.session_state.get("msg_stats", {})
 for i, msg in enumerate(current_history.messages):
     role = "user" if msg.type == "human" else "assistant"
-    with st.chat_message(role):
-        if role == "user":
-            _render_user_message(msg.content)
-        else:
+    if role == "user":
+        _render_user_message(msg.content)
+    else:
+        with st.chat_message(role):
             st.markdown(msg.content)
             if i in msg_stats:
                 _render_stats_line(msg_stats[i])
 
 if prompt := st.chat_input("What is on your mind?"):
-    with st.chat_message("user"):
-        _render_user_message(prompt)
+    _render_user_message(prompt)
 
     with st.chat_message("assistant"):
         stats = {}
