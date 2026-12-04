@@ -1,0 +1,159 @@
+import os
+import time
+from typing import Literal
+from dotenv import load_dotenv
+from fastapi import FastAPI, Query
+from fastapi.responses import HTMLResponse
+from app.graph import brief_graph
+from app.schemas import BriefResponse, TelemetryMetrics
+
+load_dotenv()
+
+app = FastAPI(
+    title="Finanzen.net DAX AI Brief Engine",
+    version="1.0.0",
+    description="LangGraph + FastAPI real-time DAX news & XETRA market synthesis prototype",
+)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "model": os.getenv("MODEL_NAME", "qwen/qwen3.6-27b")}
+
+
+@app.get("/api/v1/dax-brief", response_model=BriefResponse)
+async def generate_dax_brief(
+    lang: Literal["de", "en"] = Query("de", description="Output language: de or en")
+):
+    t0 = time.perf_counter()
+    final_state = await brief_graph.ainvoke(
+        {
+            "language": lang,
+            "news_items": [],
+            "dax_index": None,
+            "constituent_quotes": [],
+            "brief": None,
+            "node_metrics": [],
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+        }
+    )
+    total_ms = round((time.perf_counter() - t0) * 1000, 1)
+
+    in_tok = final_state["prompt_tokens"]
+    out_tok = final_state["completion_tokens"]
+    in_rate = float(os.getenv("INPUT_COST_PER_1M", "0.20"))
+    out_rate = float(os.getenv("OUTPUT_COST_PER_1M", "0.60"))
+    est_cost = round((in_tok / 1_000_000) * in_rate + (out_tok / 1_000_000) * out_rate, 6)
+
+    telemetry = TelemetryMetrics(
+        total_latency_ms=total_ms,
+        node_breakdown=final_state["node_metrics"],
+        model=os.getenv("MODEL_NAME", "qwen/qwen3.6-27b"),
+        prompt_tokens=in_tok,
+        completion_tokens=out_tok,
+        total_tokens=in_tok + out_tok,
+        estimated_cost_usd=est_cost,
+    )
+
+    return BriefResponse(
+        language=lang,
+        dax_index=final_state["dax_index"],
+        constituent_quotes=final_state["constituent_quotes"],
+        brief=final_state["brief"],
+        telemetry=telemetry,
+    )
+
+
+@app.get("/", response_class=HTMLResponse)
+async def demo_ui():
+    return """<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Finanzen.net | AI DAX Investor Brief Prototype</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; max-width: 960px; margin: 2rem auto; padding: 0 1rem; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; padding-bottom: 1rem; }
+    button { background: #2563eb; color: white; border: none; padding: 0.6rem 1.2rem; border-radius: 6px; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.5; }
+    select { background: #1e293b; color: white; border: 1px solid #475569; padding: 0.55rem; border-radius: 6px; margin-right: 0.5rem; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 1.2rem; margin-top: 1rem; }
+    .telemetry { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.75rem; font-size: 0.85rem; }
+    .metric { background: #0f172a; padding: 0.75rem; border-radius: 6px; border: 1px solid #334155; }
+    .badge { padding: 0.2rem 0.5rem; border-radius: 4px; font-size: 0.75rem; font-weight: bold; text-transform: uppercase; }
+    .bullish { background: #065f46; color: #6ee7b7; }
+    .bearish { background: #7f1d1d; color: #fca5a5; }
+    .neutral { background: #334155; color: #cbd5e1; }
+    a { color: #60a5fa; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .quotes { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.75rem; }
+    .quote-pill { background: #0f172a; border: 1px solid #334155; padding: 0.4rem 0.75rem; border-radius: 999px; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h2 style="margin:0;">Finanzen.net — AI DAX Investor Brief</h2>
+      <small style="color:#94a3b8;">LangGraph + FastAPI + Live RSS + Deterministic XETRA Grounding</small>
+    </div>
+    <div>
+      <select id="lang"><option value="de">Deutsch (DE)</option><option value="en">English (EN)</option></select>
+      <button id="runBtn" onclick="runBrief()">Generate Live Brief</button>
+    </div>
+  </div>
+  <div id="output"></div>
+  <script>
+    async function runBrief() {
+      const btn = document.getElementById('runBtn');
+      const out = document.getElementById('output');
+      const lang = document.getElementById('lang').value;
+      btn.disabled = true; btn.innerText = 'Synthesizing...';
+      out.innerHTML = '<div class="card">Fetching Finanzen.net RSS & XETRA market quotes...</div>';
+      try {
+        const res = await fetch(`/api/v1/dax-brief?lang=${lang}`);
+        const data = await res.json();
+        const t = data.telemetry;
+        const nodes = t.node_breakdown.map(n => `${n.node}: ${n.latency_ms}ms`).join(' | ');
+        const quotesHtml = [data.dax_index, ...data.constituent_quotes].filter(Boolean).map(q =>
+          `<span class="quote-pill"><strong>${q.ticker}</strong> ${q.price_eur}€ (${q.change_percent >= 0 ? '+' : ''}${q.change_percent}%)</span>`
+        ).join('');
+        const highlightsHtml = data.brief.highlights.map(h => `
+          <div class="card">
+            <span class="badge ${h.sentiment}">${h.sentiment}</span>
+            <strong> ${h.related_tickers.join(', ')}</strong>
+            <p style="margin:0.6rem 0;">${h.headline}</p>
+            <small>Quelle: <a href="${h.source_url}" target="_blank" rel="noopener">${h.source_title}</a></small>
+          </div>
+        `).join('');
+        out.innerHTML = `
+          <div class="card">
+            <h3 style="margin-top:0;">Observability & Unit Economics</h3>
+            <div class="telemetry">
+              <div class="metric"><strong>Total Latency</strong><br>${t.total_latency_ms} ms</div>
+              <div class="metric"><strong>Tokens (In / Out)</strong><br>${t.prompt_tokens} / ${t.completion_tokens}</div>
+              <div class="metric"><strong>Est. Inference Cost</strong><br>$${t.estimated_cost_usd}</div>
+              <div class="metric"><strong>Model</strong><br>${t.model}</div>
+            </div>
+            <p style="font-size:0.8rem;color:#94a3b8;margin-bottom:0;">Pipeline Trace: ${nodes}</p>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0;">Market Pulse & Verified XETRA Quotes</h3>
+            <p>${data.brief.market_pulse}</p>
+            <div class="quotes">${quotesHtml}</div>
+          </div>
+          ${highlightsHtml}
+          <div class="card" style="border-color:#475569;">
+            <strong>Risk Watch:</strong> ${data.brief.risk_watch}
+            <p style="font-size:0.8rem;color:#94a3b8;margin-bottom:0;"><em>${data.brief.disclaimer}</em></p>
+          </div>`;
+      } catch (e) {
+        out.innerHTML = `<div class="card">Error: ${e}</div>`;
+      } finally {
+        btn.disabled = false; btn.innerText = 'Generate Live Brief';
+      }
+    }
+  </script>
+</body>
+</html>"""
