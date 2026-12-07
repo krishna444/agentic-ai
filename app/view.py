@@ -1,34 +1,24 @@
 import html
-import time
+import sys
 from pathlib import Path
 
+_ROOT = str(Path(__file__).resolve().parent.parent)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
 import streamlit as st
-from langchain_groq import ChatGroq
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_openai import ChatOpenAI
-from langchain_community.chat_message_histories import ChatMessageHistory
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.runnables.history import RunnableWithMessageHistory
-from config import settings
+
+from app.chat_service import PROVIDERS, ChatService, build_llm
+from app.config import settings
 
 st.set_page_config(page_title="Welcome to AI Chat", page_icon="🤖")
 st.set_option("client.toolbarMode", "viewer")
 
 _css_path = Path(__file__).parent / "style.css"
-st.markdown(
-    f"""
-    <style>
-        {_css_path.read_text()}
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+st.markdown(f"<style>{_css_path.read_text()}</style>", unsafe_allow_html=True)
 
 # ---- Login gate ----
-if "authenticated" not in st.session_state:
-    st.session_state.authenticated = False
-
-if not st.session_state.authenticated:
+if not st.session_state.get("authenticated", False):
     st.title("🔒 Login")
     with st.form("login_form"):
         username = st.text_input("Username")
@@ -53,80 +43,24 @@ with st.sidebar:
         username = st.session_state.username
         prev_session = st.session_state.get("session_num", 1)
         prev_provider = st.session_state.get(f"provider_{prev_session}")
-        prev_model = st.session_state.get(
-            f"model_{prev_session}_{prev_provider}"
-        )
+        prev_model = st.session_state.get(f"model_{prev_session}_{prev_provider}")
+        prev_search = st.session_state.get("use_web_search", True)
         session_num = prev_session + 1
+
         st.session_state.clear()
         st.session_state.authenticated = True
         st.session_state.username = username
         st.session_state.session_num = session_num
+        st.session_state.use_web_search = prev_search
         if prev_provider:
             st.session_state[f"provider_{session_num}"] = prev_provider
         if prev_model:
             st.session_state[f"model_{session_num}_{prev_provider}"] = prev_model
         st.rerun()
     if col_out.button("🚪 Logout", use_container_width=True):
-        st.session_state.authenticated = False
         st.session_state.clear()
         st.rerun()
     st.divider()
-
-PROVIDERS = {
-    "OCI": {
-        "models": [settings.OCI_MODEL_QWEN, settings.OCI_MODEL_GEMMA],
-        "api_key": settings.OCI_LLM_API_KEY,
-        "base_url": settings.OCI_LLM_BASE_URL,
-        "disable_thinking": True,
-    },
-    "GROQ": {
-        "models": [settings.GROQ_MODEL_OSS_120B, settings.GROQ_MODEL_OSS_20B],
-        "api_key": settings.GROQ_API_KEY,
-    },
-    "GEMINI": {
-        "models": [settings.GOOGLE_MODEL],
-        "api_key": settings.GOOGLE_API_KEY,
-        "base_url": settings.GOOGLE_BASE_URL,
-    },
-    "OPENROUTER": {
-        "models": [settings.OPENROUTER_MODEL_DEEPSEEK, settings.OPENROUTER_MODEL_GLM],
-        "api_key": settings.OPENROUTER_API_KEY,
-        "base_url": settings.OPENROUTER_BASE_URL,
-    },
-}
-
-
-def build_llm(provider_key: str, model: str):
-    spec = PROVIDERS[provider_key]
-    if provider_key == "GROQ":
-        return ChatGroq(
-            model=model,
-            api_key=spec["api_key"],
-            temperature=0.7,
-        )
-    if provider_key == "GEMINI":
-        return ChatGoogleGenerativeAI(
-            model=model,
-            api_key=spec["api_key"],
-            temperature=0.7,
-            thinking_level="minimal",
-        )
-    extra_kwargs = {}
-    if provider_key == "OCI":
-        if spec.get("disable_thinking"):
-            extra_kwargs["extra_body"] = {
-                "chat_template_kwargs": {"enable_thinking": False}
-            }
-        extra_kwargs["temperature"] = None
-    return ChatOpenAI(
-        model=model,
-        api_key=spec["api_key"],
-        base_url=spec["base_url"],
-        temperature=extra_kwargs.get("temperature", 0.2),
-        stream_usage=True,
-        **{k: v for k, v in extra_kwargs.items() if k != "temperature"},
-    )
-
 
 # ---- Provider / Model selection ----
 session_num = st.session_state.get("session_num", 1)
@@ -144,9 +78,11 @@ selected_model = st.sidebar.selectbox(
     index=0,
     key=f"model_{session_num}_{selected_provider}",
 )
-# ---- LLM cache (per provider+model) ----
-llm_cache = st.session_state.setdefault("llm_cache", {})
 
+# ---- Business logic (LLM + memory) ----
+chat_service = st.session_state.setdefault("chat_service", ChatService())
+
+llm_cache = st.session_state.setdefault("llm_cache", {})
 llm_cache_key = f"{selected_provider}::{selected_model}"
 if llm_cache_key not in llm_cache:
     llm_cache[llm_cache_key] = build_llm(selected_provider, selected_model)
@@ -154,92 +90,52 @@ base_llm = llm_cache[llm_cache_key]
 
 st.sidebar.info(f"Model# **{selected_model}**")
 
-# ---- Memory Store ----
-store = st.session_state.setdefault("store", {})
-
-
-def get_session_history(session_id: str):
-    return store.setdefault(session_id, ChatMessageHistory())
-
-
-def _flatten_content(content):
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(
-            block["text"] if isinstance(block, dict) and "text" in block else str(block)
-            for block in content
-        )
-    return str(content)
-
-
-def _normalize_messages(messages):
-    normalized = [SystemMessage(content=settings.SYSTEM)]
-    normalized += [
-        HumanMessage(content=_flatten_content(m.content))
-        if m.type == "human"
-        else AIMessage(content=_flatten_content(m.content))
-        for m in messages
-    ]
-    return normalized
-
-
-chat_with_memory = _normalize_messages | base_llm
-
-active_llm = RunnableWithMessageHistory(
-    runnable=chat_with_memory,
-    get_session_history=get_session_history,
+use_web_search = st.sidebar.checkbox(
+    "🌐 Auto web search (SearXNG)",
+    value=st.session_state.get("use_web_search", True),
+    key=f"web_search_{session_num}",
+    help="Allows the model to search the web automatically only when current or post-cutoff facts are needed.",
 )
+st.session_state.use_web_search = use_web_search
 
-THREAD_ID = f"user-{st.session_state.username}-session-{st.session_state.get('session_num', 1)}"
-config = {"configurable": {"session_id": THREAD_ID}}
+THREAD_ID = f"user-{st.session_state.username}-session-{session_num}"
+
 
 def _render_user_message(text: str):
     safe = html.escape(text)
     st.markdown(
-        f'''
+        f"""
         <div style="display:flex;justify-content:flex-end;margin:0.25rem 0;">
             <div style="background:#D6FCFC;color:#1a1a1a;padding:0.55rem 0.95rem;font-size:1.10rem;
                         border-radius:1rem;max-width:75%;white-space:pre-wrap;">{safe}</div>
         </div>
-        ''',
+        """,
         unsafe_allow_html=True,
     )
-
-
-def _chunk_text(chunk) -> str:
-    content = chunk.content
-    if isinstance(content, list) and content:
-        return "".join(
-            block["text"]
-            for block in content
-            if isinstance(block, dict) and "text" in block
-        )
-    return content if isinstance(content, str) else ""
 
 
 def _render_stats_line(stats: dict):
     out_tokens = stats.get("out_tokens", 0)
     elapsed = stats.get("elapsed", 0)
     in_tokens = stats.get("in_tokens")
-    st.markdown(
-        f"<small style='color:gray;'>"
+    queries = stats.get("queries")
+    line = (
         f"{out_tokens} tokens · {elapsed:.1f}s · {out_tokens / elapsed:.1f} tok/s"
         + (f" (prompt {in_tokens} tokens)" if in_tokens else "")
-        + "</small>",
-        unsafe_allow_html=True,
     )
+    if queries:
+        line += " · 🔍 " + " · ".join(html.escape(q) for q in queries)
+    st.markdown(f"<small style='color:gray;'>{line}</small>", unsafe_allow_html=True)
 
 
 # Render conversation history on rerun
-current_history = get_session_history(THREAD_ID)
+current_history = chat_service.get_session_history(THREAD_ID)
 msg_stats = st.session_state.get("msg_stats", {})
 for i, msg in enumerate(current_history.messages):
-    role = "user" if msg.type == "human" else "assistant"
-    if role == "user":
+    if msg.type == "human":
         _render_user_message(msg.content)
     else:
-        with st.chat_message(role):
+        with st.chat_message("assistant"):
             st.markdown(msg.content)
             if i in msg_stats:
                 _render_stats_line(msg_stats[i])
@@ -249,30 +145,22 @@ if prompt := st.chat_input("What is on your mind?"):
 
     with st.chat_message("assistant"):
         stats = {}
+        search_status = st.empty()
 
-        def response_generator():
-            start = time.perf_counter()
-            out_tokens = 0
-            in_tokens = None
-            full_text = ""
-            stream = active_llm.stream(prompt, config=config)
-            for chunk in stream:
-                usage = getattr(chunk, "usage_metadata", None)
-                if usage and usage.get("output_tokens"):
-                    out_tokens = usage["output_tokens"]
-                if usage and usage.get("input_tokens"):
-                    in_tokens = usage["input_tokens"]
-                text = _chunk_text(chunk)
-                if not text:
-                    continue
-                full_text += text
-                yield text
-            stats["out_tokens"] = out_tokens or max(len(full_text) // 4, 1)
-            stats["in_tokens"] = in_tokens
-            stats["elapsed"] = max(time.perf_counter() - start, 0.001)
+        def _on_search(q: str):
+            search_status.caption(f"🔍 Searching SearXNG: **{html.escape(q)}**...")
 
-        st.write_stream(response_generator())
-
+        st.write_stream(
+            chat_service.stream(
+                base_llm,
+                prompt,
+                THREAD_ID,
+                stats,
+                use_web_search=use_web_search,
+                on_search=_on_search,
+            )
+        )
+        search_status.empty()
         msg_stats = st.session_state.setdefault("msg_stats", {})
         msg_stats[len(current_history.messages) - 1] = stats
         _render_stats_line(stats)
