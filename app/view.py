@@ -44,7 +44,7 @@ with st.sidebar:
         prev_session = st.session_state.get("session_num", 1)
         prev_provider = st.session_state.get(f"provider_{prev_session}")
         prev_model = st.session_state.get(f"model_{prev_session}_{prev_provider}")
-        prev_search = st.session_state.get("use_web_search", True)
+        prev_search = st.session_state.get("use_web_search", False)
         session_num = prev_session + 1
 
         st.session_state.clear()
@@ -92,7 +92,7 @@ st.sidebar.info(f"Model# **{selected_model}**")
 
 use_web_search = st.sidebar.checkbox(
     "🌐 Auto web search (SearXNG)",
-    value=st.session_state.get("use_web_search", True),
+    value=st.session_state.get("use_web_search", False),
     key=f"web_search_{session_num}",
     help="Allows the model to search the web automatically only when current or post-cutoff facts are needed.",
 )
@@ -136,21 +136,24 @@ for i, msg in enumerate(current_history.messages):
         _render_user_message(msg.content)
     else:
         with st.chat_message("assistant"):
-            st.markdown(msg.content)
+            st.empty() # Slot [0]: matches search_status placeholder
+            st.markdown(msg.content) # Slot [1]: message body
             if i in msg_stats:
-                _render_stats_line(msg_stats[i])
+                _render_stats_line(msg_stats[i]) # Slot [2]: stats footer
+            else:
+                st.empty()
 
 if prompt := st.chat_input("What is on your mind?"):
     _render_user_message(prompt)
 
     with st.chat_message("assistant"):
         stats = {}
-        search_status = st.empty()
+        search_status = st.empty() # Slot [0]
 
         def _on_search(q: str):
             search_status.caption(f"🔍 Searching SearXNG: **{html.escape(q)}**...")
 
-        st.write_stream(
+        st.write_stream( # Slot [1]
             chat_service.stream(
                 base_llm,
                 prompt,
@@ -163,4 +166,4 @@ if prompt := st.chat_input("What is on your mind?"):
         search_status.empty()
         msg_stats = st.session_state.setdefault("msg_stats", {})
         msg_stats[len(current_history.messages) - 1] = stats
-        _render_stats_line(stats)
+        _render_stats_line(stats) # Slot [2]
